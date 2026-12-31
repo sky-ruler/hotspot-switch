@@ -353,6 +353,7 @@ namespace HotspotSwitch
                     Capture(panel, "failure", 432);
                     await ExternalChanges();
                     await RefreshDuringSwitch();
+                    await TrayActions();
                     var broken = new Panel(delegate { throw new UnauthorizedAccessException(); });
                     await broken.Refresh();
                     Check(broken.Find<TextBlock>("Info").Text.Contains("denied") && broken.Find<Button>("Refresh").IsEnabled, "recoverable read error");
@@ -426,6 +427,7 @@ namespace HotspotSwitch
             var refresh = panel.Refresh();
             try
             {
+                Check(Object.ReferenceEquals(refresh, panel.Refresh()), "overlapping menu and panel reads share one scan");
                 Check(options[0].IsEnabled && options[1].IsEnabled, "background read leaves rows enabled");
                 ((RadioButton)options[1]).IsChecked = true;
                 await panel.Change(false);
@@ -436,6 +438,70 @@ namespace HotspotSwitch
                 ((RadioButton)options[1]).IsChecked == true && panel.Find<Button>("Apply").IsEnabled,
                 "old scan cannot override a successful switch");
             Check(sim.Calls == "stop[CloudflareWARP]", "no extra action from delayed refresh");
+        }
+
+        static async Task TrayActions()
+        {
+            var sim = new Sim(Power.Off);
+            var panel = new Panel(sim.Read);
+            await panel.Refresh();
+            Func<string, bool> noDialog = text => { throw new Exception("Unexpected prompt: " + text); };
+            var commands = TrayCommand.List(panel).ToArray();
+            Check(commands.Length == 2 && commands.All(c => c.Enabled && !c.Stop && !c.Current), "tray off choices");
+            Check(commands[0].Text == "Start with Wi-Fi" && commands[1].Text.Contains("Start with VPN"), "tray start labels");
+            Check(await commands[1].Run(panel, noDialog) == null && sim.Calls == "[CloudflareWARP]", "tray starts VPN");
+            Check(await commands[0].Run(panel, noDialog) != null && sim.Calls == "[CloudflareWARP]", "stale start blocked");
+            commands = TrayCommand.List(panel).ToArray();
+            Check(commands.Length == 3 && commands[2].Stop && commands[2].Enabled, "tray turn off available");
+            Check(commands[1].Current && !commands[1].Enabled && commands[1].Text.Contains("Pending"), "pending VPN marked");
+            Check(commands[0].Text == "Switch to Wi-Fi" && commands[0].Enabled, "tray switch choice");
+            int prompts = 0;
+            Func<string, bool> decline = text => { prompts++; return false; };
+            await commands[0].Run(panel, decline);
+            await commands[2].Run(panel, decline);
+            Check(prompts == 2 && sim.Calls == "[CloudflareWARP]", "tray cancels both disruptive actions");
+            await commands[0].Run(panel, text => true);
+            Check(sim.Calls == "[CloudflareWARP]stop[Wi-Fi]", "tray switches to Wi-Fi");
+            Check(panel.Active == sim.Wifi && panel.Find<Button>("Apply").Content.ToString() == "Restart with Wi-Fi",
+                "tray updates main panel");
+            await Task.Delay(20);
+            sim.Report = new SharingReport { Source = sim.Wifi, SharedUntil = DateTimeOffset.UtcNow };
+            sim.ClientCount = 0;
+            await panel.Refresh();
+            commands = TrayCommand.List(panel).ToArray();
+            Check(commands[0].Current && commands[0].Text.Contains("Active") && !commands[0].Enabled,
+                "current source cannot be accidentally restarted");
+            sim.ClientCount = 1;
+            await commands[2].Run(panel, decline);
+            Check(prompts == 3 && sim.State == Power.On, "newly connected device triggers warning");
+            sim.ClientCount = 0;
+            await commands[2].Run(panel, noDialog);
+            Check(sim.State == Power.Off && sim.Calls.EndsWith("stop"), "tray stops empty hotspot directly");
+            string before = sim.Calls;
+            Check(await commands[2].Run(panel, noDialog) != null && sim.Calls == before, "stale stop blocked");
+            var second = sim.Make(Kind.Vpn, "Second VPN");
+            sim.Items.Add(second);
+            await panel.Refresh();
+            commands = TrayCommand.List(panel).ToArray();
+            Check(commands.Length == 3 && commands[2].Text.Contains(second.Name), "tray distinguishes multiple VPNs");
+            sim.Items.Remove(second);
+            Check(await commands[2].Run(panel, noDialog) != null && sim.Calls == before, "removed adapter is never replaced");
+            sim.Items.Remove(sim.Vpn);
+            await panel.Refresh();
+            commands = TrayCommand.List(panel).ToArray();
+            Check(!commands[1].Enabled && commands[1].Text == "VPN unavailable", "absent VPN unavailable");
+            sim.FailStart = true;
+            Check(await commands[0].Run(panel, noDialog) == "Start denied." && !panel.Busy, "tray receives actionable failure");
+            sim.FailStart = false;
+            sim.Gate = new TaskCompletionSource<bool>();
+            var pending = commands[0].Run(panel, noDialog);
+            Check(!TrayCommand.List(panel).Any(c => c.Enabled), "all tray changes disabled while busy");
+            Check(await commands[0].Run(panel, noDialog) != null, "tray rejects duplicate click");
+            sim.Gate.SetResult(true);
+            await pending;
+            Check(sim.State == Power.On && panel.Active == sim.Wifi, "tray can start Wi-Fi");
+            panel.Show(new Snapshot { State = Power.Changing });
+            Check(TrayCommand.List(panel).All(c => !c.Enabled), "changing state disables tray commands");
         }
 
         [STAThread]

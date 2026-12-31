@@ -16,7 +16,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Hotspot Switch")]
 [assembly: AssemblyProduct("Hotspot Switch")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace HotspotSwitch
 {
@@ -29,12 +29,18 @@ namespace HotspotSwitch
         readonly Controller controller;
         readonly Func<Snapshot> scan;
         Source choice, started, reported;
-        bool manualChoice, rendering, reading;
+        bool manualChoice, rendering;
+        Task reading = Task.FromResult(0);
         DateTimeOffset nextReport, retryUntil;
         volatile bool networkChanged;
         DateTimeOffset changedAt;
         Snapshot view;
         bool busy;
+        internal Snapshot Current { get { return view; } }
+        internal Source Active { get { return view != null && view.State == Power.On ? reported ?? started : null; } }
+        internal bool Confirmed { get { return reported != null; } }
+        internal bool Busy { get { return busy; } }
+        internal string StatusText { get { return status.Text; } }
         public bool Changing { get; private set; }
         public T Find<T>(string name) where T : class { return (T)Root.FindName(name); }
 
@@ -248,7 +254,7 @@ namespace HotspotSwitch
         // between Windows reports instead of enumerating all network profiles.
         internal async Task CheckChanges()
         {
-            if (busy || reading) return;
+            if (busy || !reading.IsCompleted) return;
             bool refreshNow = networkChanged || view == null || DateTimeOffset.UtcNow >= nextReport;
             if (!refreshNow && view.Radio != null)
             {
@@ -262,17 +268,22 @@ namespace HotspotSwitch
             if (refreshNow) await UpdateStatus();
         }
 
-        internal async Task UpdateStatus()
+        internal Task UpdateStatus()
         {
-            if (busy || reading) { networkChanged = true; return; }
-            reading = true;
+            // The window and tray can request the same scan at the same time.
+            if (busy) { networkChanged = true; return Task.FromResult(0); }
+            if (reading.IsCompleted) reading = ScanStatus();
+            return reading;
+        }
+
+        async Task ScanStatus()
+        {
             if (networkChanged || view == null) retryUntil = DateTimeOffset.UtcNow.AddSeconds(10);
             networkChanged = false;
             var previous = view;
             Snapshot next;
             try { next = await Task.Run(scan); }
             catch (Exception e) { next = new Snapshot { Notice = Failure(e) }; }
-            finally { reading = false; }
             // Discard any scan that overlapped a start, stop or switch.
             if (busy || previous != view) return;
             var now = DateTimeOffset.UtcNow;
@@ -293,9 +304,23 @@ namespace HotspotSwitch
             return "Windows could not complete the request (0x" + e.HResult.ToString("X8") + "). Check hotspot settings.";
         }
 
-        internal async Task Change(bool turnOff)
+        internal Task<string> Change(bool turnOff)
         {
-            if (busy || view == null || !view.Stable || (!turnOff && choice == null)) return;
+            return Change(turnOff, choice, view == null ? Power.Unknown : view.State);
+        }
+
+        // Capture the action the user saw. A stale menu must never turn a start
+        // into a restart or select a different adapter after a network change.
+        internal async Task<string> Change(bool turnOff, Source target, Power expected)
+        {
+            if (busy) return "A hotspot change is already in progress.";
+            if (view == null || !view.Stable || view.State != expected || (turnOff && expected != Power.On))
+                return "The hotspot state changed. Check it and try again.";
+            if (!turnOff)
+            {
+                try { target = view.Resolve(target); }
+                catch (InvalidOperationException e) { return e.Message; }
+            }
             Changing = true;
             Lock(true);
             Find<Border>("SourcePanel").Visibility = Visibility.Collapsed;
@@ -313,8 +338,8 @@ namespace HotspotSwitch
                 }
                 else
                 {
-                    await Task.Run(() => controller.Apply(choice, view.State));
-                    started = choice;
+                    await Task.Run(() => controller.Apply(target, expected));
+                    started = choice = target;
                     manualChoice = false;
                     changedAt = DateTimeOffset.UtcNow;
                     message = "Check the public IP on a connected device. Restarting disconnects all devices.";
@@ -329,25 +354,35 @@ namespace HotspotSwitch
             }
             try { await Read(message, error); }
             finally { Changing = false; Lock(false); networkChanged = true; }
+            if (error) return message;
+            if (view.State != (turnOff ? Power.Off : Power.On))
+                return "Windows has not confirmed the hotspot state. Check it before retrying.";
+            return null;
         }
     }
 
     static class App
     {
+        const string RestoreName = @"Local\HotspotSwitch-5f725626-Show";
+
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
             bool first;
             using (var single = new Mutex(true, @"Local\HotspotSwitch-5f725626", out first))
             {
                 if (!first)
                 {
-                    MessageBox.Show("Hotspot Switch is already open. Select it on the taskbar.", "Hotspot Switch");
+                    try { using (var signal = EventWaitHandle.OpenExisting(RestoreName)) signal.Set(); }
+                    catch (WaitHandleCannotBeOpenedException)
+                    {
+                        MessageBox.Show("Hotspot Switch is already running. Look in the system tray or on the taskbar.", "Hotspot Switch");
+                    }
                     return;
                 }
                 try
                 {
-                    var app = new Application();
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                     var panel = new Panel(WindowsNetwork.Scan, WindowsNetwork.Controls);
                     var win = new Window {
                         Title = "Hotspot Switch", Width = 448, SizeToContent = SizeToContent.Height,
@@ -375,12 +410,27 @@ namespace HotspotSwitch
                         if (e.Key == Key.F5) { e.Handled = true; await panel.Refresh(); }
                         if (e.Key == Key.Escape) win.Close();
                     };
-                    win.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { e.Cancel = panel.Changing; };
-                    app.Run(win);
+                    app.MainWindow = win;
+                    using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, RestoreName))
+                    using (var tray = new Tray(panel, win, app))
+                    {
+                        var wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate
+                        {
+                            app.Dispatcher.BeginInvoke(new Action(tray.Restore));
+                        }, null, Timeout.Infinite, false);
+                        app.Startup += async delegate
+                        {
+                            if (args.Any(a => String.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase)))
+                                await panel.Refresh();
+                            else tray.Restore();
+                        };
+                        try { app.Run(); }
+                        finally { wait.Unregister(null); }
+                    }
                 }
                 catch (Exception e)
                 {
-                    MessageBox.Show("Open Windows Settings > Network & internet > Mobile hotspot.\n\n" +
+                    MessageBox.Show("Hotspot Switch could not continue.\n\n" +
                         e.GetBaseException().Message, "Hotspot Switch", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             }
