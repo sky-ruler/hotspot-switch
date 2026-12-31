@@ -166,16 +166,29 @@
                AutomationProperties.LiveSetting="Polite"/>
     <Button x:Name="Apply" Height="42" Background="#1158B0" BorderBrush="#1158B0" Foreground="White"
             Content="Start hotspot" IsEnabled="False" FontSize="15"/>
-    <Button x:Name="Settings" Margin="0,9,0,0" Background="Transparent" BorderBrush="Transparent"
-            Foreground="#135AAF" HorizontalAlignment="Center" FontSize="13" Padding="9,6"
-            AutomationProperties.Name="Open Windows hotspot settings">
-      <StackPanel Orientation="Horizontal">
-        <TextBlock Text="Open hotspot settings"/>
-        <Canvas Width="14" Height="14" VerticalAlignment="Center" Margin="7,2,0,0">
-          <Path Style="{StaticResource LineIcon}" StrokeThickness="1.5"
-                Data="M6,3 H1.5 V12.5 H11 V8 M8,1.5 H12.5 V6 M12,2 L6,8"/>
-        </Canvas>
-      </StackPanel>
-    </Button>
+    <Grid Margin="0,10,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <CheckBox x:Name="StartWithWindows" Content="Start with Windows" IsEnabled="False"
+                ToolTipService.ShowOnDisabled="True" VerticalAlignment="Center" FontSize="13"
+                Foreground="#254567" Cursor="Hand" Padding="5,6" VerticalContentAlignment="Center">
+        <CheckBox.ContentTemplate>
+          <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
+        </CheckBox.ContentTemplate>
+      </CheckBox>
+      <Button x:Name="Settings" Grid.Column="1" Background="Transparent" BorderBrush="Transparent"
+              Foreground="#135AAF" FontSize="13" Padding="6,6"
+              AutomationProperties.Name="Open Windows hotspot settings">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="Hotspot settings"/>
+          <Canvas Width="14" Height="14" VerticalAlignment="Center" Margin="7,2,0,0">
+            <Path Style="{StaticResource LineIcon}" StrokeThickness="1.5"
+                  Data="M6,3 H1.5 V12.5 H11 V8 M8,1.5 H12.5 V6 M12,2 L6,8"/>
+          </Canvas>
+        </StackPanel>
+      </Button>
+    </Grid>
   </StackPanel>
 </ScrollViewer>

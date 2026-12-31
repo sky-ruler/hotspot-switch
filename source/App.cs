@@ -16,13 +16,14 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Hotspot Switch")]
 [assembly: AssemblyProduct("Hotspot Switch")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 
 namespace HotspotSwitch
 {
     sealed class Panel
     {
         public readonly FrameworkElement Root;
+        internal StartupOption Startup { get; private set; }
         readonly Button refresh, apply, stop, settings;
         readonly StackPanel options;
         readonly TextBlock info, status;
@@ -46,7 +47,7 @@ namespace HotspotSwitch
 
         public Panel(Func<Snapshot> scan) : this(scan, scan) { }
 
-        internal Panel(Func<Snapshot> scan, Func<Snapshot> controls)
+        internal Panel(Func<Snapshot> scan, Func<Snapshot> controls, StartupShortcut shortcut = null)
         {
             this.scan = scan;
             controller = new Controller(controls);
@@ -59,6 +60,7 @@ namespace HotspotSwitch
             options = Find<StackPanel>("Options");
             info = Find<TextBlock>("Info");
             status = Find<TextBlock>("Status");
+            Startup = new StartupOption(Find<CheckBox>("StartWithWindows"), shortcut ?? new StartupShortcut());
 
             refresh.Click += async delegate { await Refresh(); };
             apply.Click += async delegate { await Change(false); };
@@ -365,19 +367,24 @@ namespace HotspotSwitch
     {
         const string RestoreName = @"Local\HotspotSwitch-5f725626-Show";
 
+        internal static bool TrayOnly(string[] args)
+        {
+            return args.Any(a => String.Equals(a, StartupShortcut.Argument, StringComparison.OrdinalIgnoreCase));
+        }
+
         [STAThread]
         public static void Main(string[] args)
         {
+            bool trayOnly = TrayOnly(args);
             bool first;
+            // Publish the restore event before acquiring the mutex. A double-click
+            // during sign-in can then queue a restore while WPF is still loading.
+            using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, RestoreName))
             using (var single = new Mutex(true, @"Local\HotspotSwitch-5f725626", out first))
             {
                 if (!first)
                 {
-                    try { using (var signal = EventWaitHandle.OpenExisting(RestoreName)) signal.Set(); }
-                    catch (WaitHandleCannotBeOpenedException)
-                    {
-                        MessageBox.Show("Hotspot Switch is already running. Look in the system tray or on the taskbar.", "Hotspot Switch");
-                    }
+                    if (!trayOnly) signal.Set();
                     return;
                 }
                 try
@@ -393,14 +400,13 @@ namespace HotspotSwitch
                     panel.Show(new Snapshot { Notice = "Looking for available sources\u2026" });
                     var updates = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
                     updates.Tick += async delegate { await panel.CheckChanges(); };
-                    NetworkChange.NetworkAddressChanged += panel.NetworkChanged;
                     win.Activated += async delegate
                     {
+                        NetworkChange.NetworkAddressChanged += panel.NetworkChanged;
                         updates.Start();
-                        await panel.Refresh();
+                        await Task.WhenAll(panel.Refresh(), panel.Startup.Refresh());
                     };
-                    win.Deactivated += delegate { updates.Stop(); };
-                    win.Closed += delegate
+                    win.Deactivated += delegate
                     {
                         updates.Stop();
                         NetworkChange.NetworkAddressChanged -= panel.NetworkChanged;
@@ -411,19 +417,14 @@ namespace HotspotSwitch
                         if (e.Key == Key.Escape) win.Close();
                     };
                     app.MainWindow = win;
-                    using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, RestoreName))
                     using (var tray = new Tray(panel, win, app))
                     {
                         var wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate
                         {
                             app.Dispatcher.BeginInvoke(new Action(tray.Restore));
                         }, null, Timeout.Infinite, false);
-                        app.Startup += async delegate
-                        {
-                            if (args.Any(a => String.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase)))
-                                await panel.Refresh();
-                            else tray.Restore();
-                        };
+                        // At sign-in the network may still be starting. Scan on first interaction.
+                        if (!trayOnly) app.Startup += delegate { tray.Restore(); };
                         try { app.Run(); }
                         finally { wait.Unregister(null); }
                     }

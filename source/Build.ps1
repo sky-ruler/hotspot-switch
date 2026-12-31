@@ -13,7 +13,8 @@ $argsList = @('/nologo','/optimize+','/platform:x64','/warnaserror+','/codepage:
     "/r:$framework\WPF\PresentationCore.dll","/r:$framework\WPF\PresentationFramework.dll",
     "/r:$framework\WPF\WindowsBase.dll","/r:System.Windows.Forms.dll","/r:System.Drawing.dll",
     "/resource:$PSScriptRoot\Panel.xaml,Panel.xaml","/resource:$PSScriptRoot\Hotspot.ico,Hotspot.ico",
-    "$PSScriptRoot\Hotspot.cs","$PSScriptRoot\WindowsNetwork.cs","$PSScriptRoot\Tray.cs","$PSScriptRoot\App.cs")
+    "/r:Microsoft.CSharp.dll","$PSScriptRoot\Startup.cs","$PSScriptRoot\Hotspot.cs",
+    "$PSScriptRoot\WindowsNetwork.cs","$PSScriptRoot\Tray.cs","$PSScriptRoot\App.cs")
 if ($Test -or $Inspect -or $Capture) {
     $out = Join-Path ([IO.Path]::GetTempPath()) ("HotspotTests-" + [Guid]::NewGuid() + '.exe')
     try {

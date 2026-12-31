@@ -71,6 +71,7 @@ namespace HotspotSwitch
         readonly Forms.NotifyIcon icon;
         readonly Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
         readonly Icon image;
+        Forms.ToolStripMenuItem startupItem;
         bool exiting, explained, confirming;
         int generation;
 
@@ -88,6 +89,13 @@ namespace HotspotSwitch
             {
                 FillMenu(true);
                 e.Cancel = false;
+            };
+            // A redirected Startup folder can be slow. Let the hotspot and
+            // startup commands become usable independently of each other.
+            menu.Opened += async delegate
+            {
+                await panel.Startup.Refresh();
+                if (!exiting && menu.Visible) panel.Startup.Render(startupItem);
             };
             menu.Opened += async delegate
             {
@@ -159,12 +167,14 @@ namespace HotspotSwitch
                 }
                 menu.Items.Add(new Forms.ToolStripSeparator());
                 menu.Items.Add("Open Hotspot Switch", null, delegate { Restore(); });
+                startupItem = panel.Startup.MenuItem(loading);
+                menu.Items.Add(startupItem);
                 menu.Items.Add("Exit", null, delegate
                 {
-                    if (panel.Busy || confirming) return;
+                    if (panel.Busy || confirming || panel.Startup.Saving) return;
                     exiting = true;
                     app.Shutdown();
-                }).Enabled = !busy;
+                }).Enabled = !busy && !panel.Startup.Saving;
             }
             finally { menu.ResumeLayout(true); }
         }
