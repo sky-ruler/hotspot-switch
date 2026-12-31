@@ -14,7 +14,7 @@ using Windows.Networking.NetworkOperators;
 
 namespace HotspotSwitch
 {
-    // Every write in this suite goes to an in-memory radio, including UI tests.
+    // Network writes go to in-memory radios. Startup writes use a disposable folder.
     static class Tests
     {
         static int passed;
@@ -354,6 +354,7 @@ namespace HotspotSwitch
                     await ExternalChanges();
                     await RefreshDuringSwitch();
                     await TrayActions();
+                    await StartupActions();
                     var broken = new Panel(delegate { throw new UnauthorizedAccessException(); });
                     await broken.Refresh();
                     Check(broken.Find<TextBlock>("Info").Text.Contains("denied") && broken.Find<Button>("Refresh").IsEnabled, "recoverable read error");
@@ -363,6 +364,97 @@ namespace HotspotSwitch
             }));
             Dispatcher.PushFrame(frame);
             if (failure != null) throw failure;
+        }
+
+        static async Task StartupActions()
+        {
+            Check(App.TrayOnly(new[] { "--TRAY" }) && !App.TrayOnly(new string[0]) &&
+                !App.TrayOnly(new[] { "--tray-extra" }), "only the exact tray switch launches silently");
+            string dir = Path.Combine(Path.GetTempPath(), "Hotspot tests " + Guid.NewGuid().ToString("N"));
+            string exe = Path.Combine(dir, "Café Switch.exe");
+            string path = Path.Combine(dir, StartupShortcut.FileName);
+            bool disabled = false;
+            var gate = new ManualResetEventSlim(true);
+            var link = new StartupShortcut(dir, exe, delegate { gate.Wait(); return disabled; });
+            var sim = new Sim(Power.On);
+            var panel = new Panel(sim.Read, sim.Read, link);
+            var box = panel.Find<CheckBox>("StartWithWindows");
+            var option = panel.Startup;
+            Directory.CreateDirectory(dir);
+            try
+            {
+                File.WriteAllText(exe, "test target");
+                panel.Show(sim.Read());
+                await option.Refresh();
+                Check(box.IsEnabled && box.IsChecked == false && !File.Exists(path), "opt-in, read never registers");
+                using (var item = option.MenuItem(false))
+                {
+                    Check(item.Enabled && !item.Checked && item.Text == "Start with Windows", "tray mirrors off");
+                    item.PerformClick();
+                    await option.Refresh();
+                }
+                Check(link.Read() == StartupState.On && box.IsChecked == true, "tray click checks window");
+                Check(link.Set(true) == StartupState.On && Directory.GetFiles(dir, "*.lnk").Length == 1,
+                    "repeat enable keeps one verified shortcut");
+                Capture(panel, "startup", 432);
+                using (var item = option.MenuItem(false))
+                    Check(item.Checked && item.Enabled, "tray shows registration");
+                using (var item = option.MenuItem(true))
+                    Check(!item.Enabled, "no changes during menu load");
+
+                var other = new StartupShortcut(dir, Path.Combine(dir, "Other.exe"), () => false);
+                Check(other.Read() == StartupState.Conflict, "shortcut for a different executable");
+                Reject(() => Task.FromResult(other.Set(false)), "different copy cannot remove shortcut");
+                Reject(() => Task.FromResult(other.Set(true)), "different copy cannot replace shortcut");
+                Check(link.Read() == StartupState.On, "original preserved");
+                disabled = true;
+                await option.Refresh();
+                using (var item = option.MenuItem(false))
+                    Check(item.Checked && item.Text.Contains("disabled") && item.ToolTipText.Contains("Settings"),
+                        "Windows disablement reported separately");
+                Capture(panel, "startup-disabled", 352);
+                box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                await option.Refresh();
+                Check(box.IsChecked == false && !File.Exists(path) && link.Set(false) == StartupState.Off,
+                    "window removes only the shortcut, repeat disable harmless");
+                disabled = false;
+                gate.Reset();
+                Task first;
+                using (var item = option.MenuItem(true))
+                {
+                    try
+                    {
+                        first = option.Toggle();
+                        Check(option.Toggle() == first && option.Refresh() == first, "share the in-flight save");
+                        option.Render(item);
+                        Check(option.Saving && !item.Enabled && !box.IsEnabled, "no edits while saving");
+                    }
+                    finally { gate.Set(); }
+                    await first;
+                    option.Render(item);
+                    Check(item.Enabled && item.Checked && !option.Saving, "late startup result enables menu");
+                }
+                Check(box.IsChecked == true && link.Read() == StartupState.On, "coalesce repeated clicks during a save");
+                File.Delete(path);
+                await option.Refresh();
+                Check(box.IsChecked == false, "refresh notices external removal");
+                File.WriteAllText(path, "unrelated file");
+                await option.Refresh();
+                using (var item = option.MenuItem(false))
+                    Check(!item.Enabled && !box.IsEnabled, "unexpected file disables both controls");
+                Reject(() => Task.FromResult(link.Set(false)), "malformed shortcut protected");
+                Check(File.ReadAllText(path) == "unrelated file", "preserve unexpected contents");
+                Check(new StartupShortcut("", exe, () => false).Read() == StartupState.Unavailable,
+                    "no fallback to working directory");
+                Check(sim.Calls == "" && sim.State == Power.On, "startup actions never touch the hotspot");
+            }
+            finally
+            {
+                gate.Dispose();
+                File.Delete(path);
+                File.Delete(exe);
+                Directory.Delete(dir);
+            }
         }
 
         static async Task ExternalChanges()
