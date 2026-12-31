@@ -372,6 +372,42 @@ namespace HotspotSwitch
             return args.Any(a => String.Equals(a, StartupShortcut.Argument, StringComparison.OrdinalIgnoreCase));
         }
 
+        static Panel CreatePanel()
+        {
+            var panel = new Panel(WindowsNetwork.Scan, WindowsNetwork.Controls);
+            panel.Show(new Snapshot { Notice = "Looking for available sources\u2026" });
+            return panel;
+        }
+
+        static Window CreateWindow(Panel panel)
+        {
+            var win = new Window {
+                Title = "Hotspot Switch", Width = 448, SizeToContent = SizeToContent.Height,
+                MaxHeight = SystemParameters.WorkArea.Height, MaxWidth = SystemParameters.WorkArea.Width,
+                ResizeMode = ResizeMode.CanMinimize, WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Content = panel.Root, Background = ((ScrollViewer)panel.Root).Background
+            };
+            var updates = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            updates.Tick += async delegate { await panel.CheckChanges(); };
+            win.Activated += async delegate
+            {
+                NetworkChange.NetworkAddressChanged += panel.NetworkChanged;
+                updates.Start();
+                await Task.WhenAll(panel.Refresh(), panel.Startup.Refresh());
+            };
+            win.Deactivated += delegate
+            {
+                updates.Stop();
+                NetworkChange.NetworkAddressChanged -= panel.NetworkChanged;
+            };
+            win.PreviewKeyDown += async delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.F5) { e.Handled = true; await panel.Refresh(); }
+                if (e.Key == Key.Escape) win.Close();
+            };
+            return win;
+        }
+
         [STAThread]
         public static void Main(string[] args)
         {
@@ -390,34 +426,7 @@ namespace HotspotSwitch
                 try
                 {
                     var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                    var panel = new Panel(WindowsNetwork.Scan, WindowsNetwork.Controls);
-                    var win = new Window {
-                        Title = "Hotspot Switch", Width = 448, SizeToContent = SizeToContent.Height,
-                        MaxHeight = SystemParameters.WorkArea.Height, MaxWidth = SystemParameters.WorkArea.Width,
-                        ResizeMode = ResizeMode.CanMinimize, WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                        Content = panel.Root, Background = ((ScrollViewer)panel.Root).Background
-                    };
-                    panel.Show(new Snapshot { Notice = "Looking for available sources\u2026" });
-                    var updates = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-                    updates.Tick += async delegate { await panel.CheckChanges(); };
-                    win.Activated += async delegate
-                    {
-                        NetworkChange.NetworkAddressChanged += panel.NetworkChanged;
-                        updates.Start();
-                        await Task.WhenAll(panel.Refresh(), panel.Startup.Refresh());
-                    };
-                    win.Deactivated += delegate
-                    {
-                        updates.Stop();
-                        NetworkChange.NetworkAddressChanged -= panel.NetworkChanged;
-                    };
-                    win.PreviewKeyDown += async delegate(object sender, KeyEventArgs e)
-                    {
-                        if (e.Key == Key.F5) { e.Handled = true; await panel.Refresh(); }
-                        if (e.Key == Key.Escape) win.Close();
-                    };
-                    app.MainWindow = win;
-                    using (var tray = new Tray(panel, win, app))
+                    using (var tray = new Tray(app, CreatePanel, CreateWindow))
                     {
                         var wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate
                         {

@@ -65,8 +65,10 @@ namespace HotspotSwitch
 
     sealed class Tray : IDisposable
     {
-        readonly Panel panel;
-        readonly Window window;
+        readonly Lazy<Panel> lazyPanel;
+        readonly Func<Panel, Window> createWindow;
+        Panel panel { get { return lazyPanel.Value; } }
+        Window window;
         readonly Application app;
         readonly Forms.NotifyIcon icon;
         readonly Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
@@ -75,10 +77,11 @@ namespace HotspotSwitch
         bool exiting, explained, confirming;
         int generation;
 
-        public Tray(Panel panel, Window window, Application app)
+        public Tray(Application app, Func<Panel> createPanel, Func<Panel, Window> createWindow)
         {
-            this.panel = panel;
-            this.window = window;
+            // Sign-in needs only the icon. Both factories run on the UI thread.
+            lazyPanel = new Lazy<Panel>(createPanel);
+            this.createWindow = createWindow;
             this.app = app;
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Hotspot.ico"))
                 image = new Icon(stream, Forms.SystemInformation.SmallIconSize);
@@ -112,6 +115,12 @@ namespace HotspotSwitch
             {
                 if (e.Button == Forms.MouseButtons.Left) Restore();
             };
+            app.SessionEnding += delegate { exiting = true; };
+        }
+
+        void InitializeWindow()
+        {
+            app.MainWindow = window = createWindow(panel);
             window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {
                 if (exiting) return;
@@ -119,12 +128,12 @@ namespace HotspotSwitch
                 Hide();
             };
             window.StateChanged += delegate { if (window.WindowState == WindowState.Minimized) Hide(); };
-            app.SessionEnding += delegate { exiting = true; };
         }
 
         public void Restore()
         {
             if (exiting) return;
+            if (window == null) InitializeWindow();
             if (!window.IsVisible) window.Show();
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
             window.Activate();
