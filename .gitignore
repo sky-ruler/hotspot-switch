@@ -1,0 +1,16 @@
+# Local builds and Windows shortcuts
+*.exe
+*.lnk
+*.pdb
+*.user
+.vs/
+bin/
+obj/
+
+# Test captures can contain real adapter names
+captures/
+current.png
+choice.png
+*.log
+Thumbs.db
+Desktop.ini
