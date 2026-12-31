@@ -1,29 +1,30 @@
-# Hotspot Switch 1.1
+# Hotspot Switch 1.2
 
-Open **Hotspot Switch.exe** on Windows 11 x64. The app runs as your Windows user and needs no installation. You can pin it to the taskbar. Opening it only reads status.
+Choose which connection your Windows 11 PC shares over its Wi-Fi hotspot. The app runs as your Windows user and needs no installation. [Build from source](#build-and-test) or open **Hotspot Switch.exe** on Windows 11 x64. Opening it only reads status.
 
 1. Connect your PC to Wi-Fi. For the VPN option, connect the VPN on the PC first.
 2. Choose **Regular Wi-Fi** or **VPN**. If several profiles are available, choose the specific adapter.
-3. Press **Start hotspot** or **Switch**. Switching disconnects devices while Windows restarts the hotspot. The hotspot keeps its Windows name and password.
+3. Press **Start hotspot** or **Switch**. If that adapter is already in use, the button says **Restart**. Switching or restarting disconnects devices temporarily. The hotspot keeps its Windows name and password.
 4. Reconnect the other device. Check its public IP and network provider before relying on the selected route.
 
-The refresh button, **F5** and refocusing the window read the adapters and clear the selection. While the window is active, the status updates once a minute without resetting a pending choice unless something changes in the available connections or hotspot state. **Turn off** asks before disconnecting devices. Closing the app leaves the hotspot as it is.
+**Turn off** asks before disconnecting devices. The last available source stays selected in this window so you can start it again. Closing the app leaves the hotspot as it is and forgets the selection.
 
 ## Read the sharing status
 
-- **Sharing via** shows the adapter with recent Windows sharing activity, including for hotspots started outside this app. The timestamp is local. Windows reports can lag by about a minute, especially if you just switched in Settings.
-- **Started with** shows the source successfully requested by this app while it waits for a newer Windows report. Nothing is saved to disk.
-- **Sharing source unavailable** means there is no unambiguous recent report for a recognized connected source. This can occur if Windows restricts usage history. Refresh after a minute. The app never assumes the PC's default adapter is also the hotspot source.
+- The **blue radio button** selects the target for the next action. Selecting a row never changes your network by itself.
+- A **green Active dot** marks the source Windows most recently reported as shared. It stays on that row while you choose another source. The report can lag by about a minute after a change in Windows Settings.
+- An **amber Pending dot** marks the source the app just started while it waits for a newer Windows report.
+- **Sharing source unavailable** means Windows supplied no clear recent record. The app leaves off the status marker until it knows which adapter is sharing. A selected radio button alone does not confirm a connection.
 
-Selecting a row changes only the proposed source. The status above the rows describes the active hotspot. Selecting the same reported source lets you restart it.
+The app refreshes after each action. While the window is active, it checks for changes to the hotspot and device count every two seconds, listens for network changes and checks for fresh sharing reports each minute. **F5**, the refresh button and refocusing the window keep a valid choice. A disconnected adapter or a changed network profile may require a new selection. Controls pause during a switch and recover automatically when Windows is ready.
 
 ## The Windows shortcut
 
-**Mobile hotspot settings.lnk** goes straight to the Windows page. You can also press **Win+R**, enter `ms-settings:network-mobilehotspot`, and press **Enter**. Look for **Share my internet connection from**. Windows determines which connections appear in its dropdown.
+Select **Open hotspot settings** or press **Win+R**, enter `ms-settings:network-mobilehotspot`, and press **Enter**. Look for **Share my internet connection from**. Windows determines which connections appear in its dropdown.
 
 ## What the choice means
 
-The app gives the selected Windows connection profile to [Microsoft's hotspot API](https://learn.microsoft.com/en-us/uwp/api/windows.networking.networkoperators.networkoperatortetheringmanager.createfromconnectionprofile). It leaves the PC's VPN client, firewall, routes and saved hotspot credentials alone. It runs no service, saves no selection and sends no test traffic. The normal Windows hotspot toggle continues to work independently.
+The app gives the selected Windows connection profile to [Microsoft's hotspot API](https://learn.microsoft.com/en-us/uwp/api/windows.networking.networkoperators.networkoperatortetheringmanager.createfromconnectionprofile). It leaves the PC's VPN client, firewall, routes and saved hotspot credentials alone. It runs no service, saves no selection to disk and sends no test traffic. The normal Windows hotspot toggle continues to work independently.
 
 **The sharing indicator describes Windows' network state. It cannot certify a connected device's network path.** The app reads recent [Windows connectivity intervals](https://learn.microsoft.com/en-us/uwp/api/windows.networking.connectivity.connectionprofile.getconnectivityintervalsasync) filtered by [sharing state](https://learn.microsoft.com/en-us/uwp/api/windows.networking.connectivity.networkusagestates.shared). A VPN's routing rules, split tunneling or kill switch can affect forwarded traffic. This tool does not enforce a VPN-only connection or monitor for VPN drops.
 
@@ -47,6 +48,8 @@ From this folder in PowerShell, use the following commands.
 .\source\Build.ps1
 ```
 
-Tests use simulated radios for all start, switch and stop operations. The optional inspection also reports local adapter names, readiness, hotspot state and device count without making changes. Neither mode changes live sharing. The final command builds the executable.
+Tests use simulated radios for all start, switch and stop operations. The optional inspection also reports local adapter names, readiness, hotspot state and device count without making changes. Neither mode changes live sharing. The final command builds the executable. Close any running copy before rebuilding.
+
+Use `.\source\Build.ps1 -Test -Capture .\captures` to render the test cases. Keep inspection output and local screenshots private unless you have reviewed them for identifying information.
 
 For future additions, `App.cs` and `Panel.xaml` contain the UI, `Hotspot.cs` handles switching and validation, and `WindowsNetwork.cs` wraps Windows networking APIs.
