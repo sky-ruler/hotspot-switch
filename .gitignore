@@ -14,3 +14,12 @@ choice.png
 *.log
 Thumbs.db
 Desktop.ini
+
+# Local release bundles, personal settings and credentials
+dist/
+*.zip
+*.pfx
+*.key
+*.pem
+.env
+.env.*

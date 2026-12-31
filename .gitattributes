@@ -4,3 +4,6 @@
 *.xaml text eol=lf
 *.md text eol=lf
 *.ico binary
+*.png binary
+*.yml text eol=lf
+LICENSE text eol=lf
