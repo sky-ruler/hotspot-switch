@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +16,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Hotspot Switch")]
 [assembly: AssemblyProduct("Hotspot Switch")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace HotspotSwitch
 {
@@ -28,6 +29,9 @@ namespace HotspotSwitch
         readonly Controller controller;
         readonly Func<Snapshot> scan;
         Source choice, started, reported;
+        bool manualChoice, rendering, reading;
+        DateTimeOffset nextReport, retryUntil;
+        volatile bool networkChanged;
         DateTimeOffset changedAt;
         Snapshot view;
         bool busy;
@@ -85,33 +89,63 @@ namespace HotspotSwitch
             apply.IsEnabled = !value && choice != null && choice.Ready && view.Stable;
         }
 
-        void Add(Source item)
+        void SelectRow(object sender, RoutedEventArgs args)
         {
-            var button = new RadioButton {
-                Content = item.Label, GroupName = "Source",
-                Tag = item.Problem ?? (item.Ready ? item.Detail ?? item.Name : "Unavailable. Refresh to try again."),
-                IsEnabled = item.Ready && view.Stable
-            };
-            if (item.Name != null) button.ToolTip = item.Name;
-            AutomationProperties.SetName(button, item.Label + ", " + button.Tag);
-            button.Checked += delegate
+            if (rendering || busy) return;
+            choice = (Source)((RadioButton)sender).CommandParameter;
+            manualChoice = true;
+            ActionLabel();
+            Message(view.State == Power.On ? "Switching restarts the hotspot and disconnects all devices. Check their public IP after reconnecting."
+                       : "Your PC keeps its current VPN settings. Check the public IP on a connected device.", false);
+        }
+
+        void SetRow(int index, Source item, Source active)
+        {
+            // Reuse the controls so refreshing the same list preserves keyboard focus.
+            if (index == options.Children.Count)
             {
-                choice = item;
-                bool on = view.State == Power.On;
-                ActionLabel();
-                apply.IsEnabled = !busy && item.Ready && view.Stable;
-                Message(on ? "Switching restarts the hotspot and disconnects all devices. Check their public IP after reconnecting."
-                           : "Your PC keeps its current VPN settings. Check the public IP on a connected device.", false);
-            };
-            options.Children.Add(button);
+                var row = new RadioButton();
+                row.Checked += SelectRow;
+                options.Children.Add(row);
+            }
+            var button = (RadioButton)options.Children[index];
+            string marker = !item.Matches(active) ? "" : reported != null ? "Active" : "Pending";
+            button.CommandParameter = item;
+            button.DataContext = marker;
+            button.Content = item.Label;
+            button.Tag = item.Problem ?? (item.Ready ? item.Detail ?? item.Name : "Unavailable. Refresh to try again.");
+            button.IsEnabled = item.Ready && view.Stable;
+            button.ToolTip = item.Name;
+            button.IsChecked = item.Matches(choice) && item.Ready;
+            AutomationProperties.SetName(button, item.Label + ", " + button.Tag + (marker == "" ? "" : ", " + marker));
+        }
+
+        void RenderOptions(Source active)
+        {
+            int count = 0;
+            rendering = true;
+            try
+            {
+                foreach (Kind kind in new[] { Kind.Wifi, Kind.Vpn })
+                {
+                    var group = view.Sources.Where(s => s.Kind == kind).OrderBy(s => s.Name).ToArray();
+                    if (group.Length == 0)
+                        SetRow(count++, new Source { Kind = kind, Problem = kind == Kind.Wifi ?
+                            "No connected Wi-Fi adapter" : "No supported VPN connected" }, active);
+                    else foreach (var src in group) SetRow(count++, src, active);
+                }
+                while (options.Children.Count > count) options.Children.RemoveAt(count);
+            }
+            finally { rendering = false; }
         }
 
         void ActionLabel()
         {
             bool on = view.State == Power.On;
             if (choice == null) apply.Content = on ? "Switch source" : "Start hotspot";
-            else apply.Content = (!on ? "Start hotspot with " : choice.Matches(reported)
+            else apply.Content = (!on ? "Start hotspot with " : choice.Matches(reported ?? started)
                 ? "Restart with " : "Switch to ") + (choice.Kind == Kind.Wifi ? "Wi-Fi" : "VPN");
+            apply.IsEnabled = !busy && view.Stable && choice != null && choice.Ready;
         }
 
         void StatusLabel(Snapshot current)
@@ -132,8 +166,11 @@ namespace HotspotSwitch
             card.Visibility = Visibility.Collapsed;
             if (current.State != Power.On)
             {
-                started = null;
-                if (current.State == Power.Off) changedAt = DateTimeOffset.UtcNow;
+                if (current.State == Power.Off || current.State == Power.Changing)
+                {
+                    started = null;
+                    changedAt = DateTimeOffset.UtcNow;
+                }
                 return;
             }
             var now = DateTimeOffset.UtcNow;
@@ -158,7 +195,7 @@ namespace HotspotSwitch
             {
                 started = null;
                 title.Text = "Sharing source unavailable";
-                detail.Text = "Windows has no clear recent report. Refresh in a minute.";
+                detail.Text = "Waiting for a recent Windows report. Updates automatically.";
             }
             card.Background = Ink(reported == null ? "#E2EAF3" : "#E0F2ED");
             title.Foreground = Ink(reported == null ? "#254567" : "#005D49");
@@ -167,27 +204,33 @@ namespace HotspotSwitch
 
         internal void Show(Snapshot snapshot, string note = null, bool error = false)
         {
+            var previous = view;
+            var previousActive = reported ?? started;
             view = snapshot;
-            choice = null;
-            options.Children.Clear();
             bool on = view.State == Power.On;
             var color = Ink(on ? "#00735B" : "#4D6176");
             Find<Path>("Waves").Stroke = Find<Ellipse>("Center").Fill = status.Foreground = color;
             StatusLabel(view);
             stop.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             DisplaySharing(view);
-            ActionLabel();
-            apply.IsEnabled = false;
-            foreach (Kind kind in new[] { Kind.Wifi, Kind.Vpn })
+            var active = on ? reported ?? started : null;
+            // A selected target and the adapter actually sharing are separate.
+            // Never transfer a choice to an adapter with a reused name or changed profile.
+            if (view.Stable)
             {
-                var group = view.Sources.Where(s => s.Kind == kind).OrderBy(s => s.Name).ToArray();
-                if (group.Length == 0)
-                    Add(new Source { Kind = kind, Problem = kind == Kind.Wifi ?
-                        "No connected Wi-Fi adapter" : "No supported VPN connected" });
-                else foreach (var src in group) Add(src);
+                if (manualChoice && !view.Sources.Any(s => s.Ready && s.Matches(choice)))
+                    manualChoice = false;
+                var desired = manualChoice ? choice : active ?? (on ? choice : previousActive ?? choice);
+                var matches = view.Sources.Where(s => s.Ready && s.Matches(desired)).ToArray();
+                choice = matches.Length == 1 ? matches[0] : null;
+                if (choice == null) manualChoice = false;
             }
+            RenderOptions(active);
+            ActionLabel();
+            if (note == null && previous != null && previous.State == view.State &&
+                previous.Notice == view.Notice && view.Stable && choice != null) return;
             Message(note ?? view.Notice ?? (on ?
-                "Switching sources will disconnect all devices until the hotspot restarts." :
+                "Restarting or switching disconnects devices until the hotspot is back on." :
                 "Choose a source to start sharing. Your PC keeps its current VPN settings."), error);
         }
 
@@ -197,34 +240,49 @@ namespace HotspotSwitch
             catch (Exception e) { Show(new Snapshot(), (note == null ? "" : note + " ") + Failure(e), true); }
         }
 
-        public async Task Refresh()
+        public Task Refresh() { return UpdateStatus(); }
+
+        public void NetworkChanged(object sender, EventArgs e) { networkChanged = true; }
+
+        // The timer only runs with the window active. Read cached radio properties
+        // between Windows reports instead of enumerating all network profiles.
+        internal async Task CheckChanges()
         {
-            if (busy) return;
-            Lock(true);
-            status.Text = "Checking connections\u2026";
-            try { await Read(null, false); }
-            finally { Lock(false); }
+            if (busy || reading) return;
+            bool refreshNow = networkChanged || view == null || DateTimeOffset.UtcNow >= nextReport;
+            if (!refreshNow && view.Radio != null)
+            {
+                try
+                {
+                    refreshNow = view.Radio.State != view.State ||
+                        (view.State == Power.On && view.Radio.Clients != view.Clients);
+                }
+                catch { refreshNow = true; }
+            }
+            if (refreshNow) await UpdateStatus();
         }
 
-        // Update the status without discarding a selection or stealing keyboard focus.
         internal async Task UpdateStatus()
         {
-            if (busy || view == null) return;
+            if (busy || reading) { networkChanged = true; return; }
+            reading = true;
+            if (networkChanged || view == null) retryUntil = DateTimeOffset.UtcNow.AddSeconds(10);
+            networkChanged = false;
             var previous = view;
             Snapshot next;
             try { next = await Task.Run(scan); }
-            catch { next = new Snapshot { Notice = "Could not read Windows status. Refresh to retry." }; }
+            catch (Exception e) { next = new Snapshot { Notice = Failure(e) }; }
+            finally { reading = false; }
+            // Discard any scan that overlapped a start, stop or switch.
             if (busy || previous != view) return;
-            if (next.State != previous.State || next.Sources.Count != previous.Sources.Count
-                || next.Sources.Any(s => !previous.Sources.Any(p => s.Matches(p) && s.Problem == p.Problem && s.Ready == p.Ready)))
-            {
-                Show(next);
-                return;
-            }
-            view = next;
-            DisplaySharing(next);
-            StatusLabel(next);
-            ActionLabel();
+            var now = DateTimeOffset.UtcNow;
+            if (previous != null && previous.State != next.State) retryUntil = now.AddSeconds(10);
+            // Check quickly for a short time if the adapters are still coming up.
+            if (now < retryUntil && (!next.Stable || !next.Sources.Any(s => s.Ready)))
+                nextReport = now;
+            else if (!next.Stable) nextReport = now.AddSeconds(10);
+            else nextReport = now.AddSeconds((62 - now.Second) % 60 + 1);
+            Show(next);
         }
 
         static string Failure(Exception e)
@@ -241,6 +299,7 @@ namespace HotspotSwitch
             Changing = true;
             Lock(true);
             Find<Border>("SourcePanel").Visibility = Visibility.Collapsed;
+            foreach (RadioButton row in options.Children) row.DataContext = "";
             apply.Content = turnOff ? "Turning off\u2026" : view.State == Power.On ? "Switching\u2026" : "Starting\u2026";
             string message;
             bool error = false;
@@ -249,14 +308,16 @@ namespace HotspotSwitch
                 if (turnOff)
                 {
                     await Task.Run(() => controller.TurnOff());
-                    message = "Hotspot turned off. Choose a source to start again.";
+                    manualChoice = false;
+                    message = "Hotspot turned off. Check the selected source before starting again.";
                 }
                 else
                 {
                     await Task.Run(() => controller.Apply(choice, view.State));
                     started = choice;
+                    manualChoice = false;
                     changedAt = DateTimeOffset.UtcNow;
-                    message = "Check the public IP on a connected device to verify its route.";
+                    message = "Check the public IP on a connected device. Restarting disconnects all devices.";
                 }
             }
             catch (Exception e)
@@ -267,7 +328,7 @@ namespace HotspotSwitch
                 error = true;
             }
             try { await Read(message, error); }
-            finally { Changing = false; Lock(false); }
+            finally { Changing = false; Lock(false); networkChanged = true; }
         }
     }
 
@@ -295,21 +356,20 @@ namespace HotspotSwitch
                         Content = panel.Root, Background = ((ScrollViewer)panel.Root).Background
                     };
                     panel.Show(new Snapshot { Notice = "Looking for available sources\u2026" });
-                    var updates = new DispatcherTimer();
-                    updates.Tick += async delegate
-                    {
-                        updates.Interval = TimeSpan.FromMinutes(1);
-                        await panel.UpdateStatus();
-                    };
+                    var updates = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                    updates.Tick += async delegate { await panel.CheckChanges(); };
+                    NetworkChange.NetworkAddressChanged += panel.NetworkChanged;
                     win.Activated += async delegate
                     {
-                        // Check just after the minute boundary, when Windows usually posts a sample.
-                        updates.Interval = TimeSpan.FromSeconds((62 - DateTime.UtcNow.Second) % 60 + 1);
                         updates.Start();
                         await panel.Refresh();
                     };
                     win.Deactivated += delegate { updates.Stop(); };
-                    win.Closed += delegate { updates.Stop(); };
+                    win.Closed += delegate
+                    {
+                        updates.Stop();
+                        NetworkChange.NetworkAddressChanged -= panel.NetworkChanged;
+                    };
                     win.PreviewKeyDown += async delegate(object sender, KeyEventArgs e)
                     {
                         if (e.Key == Key.F5) { e.Handled = true; await panel.Refresh(); }

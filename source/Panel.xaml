@@ -59,7 +59,7 @@
                     CornerRadius="9" Padding="14,11">
               <Grid>
                 <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="36"/><ColumnDefinition/><ColumnDefinition Width="30"/>
+                  <ColumnDefinition Width="36"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="30"/>
                 </Grid.ColumnDefinitions>
                 <Canvas Width="24" Height="24" HorizontalAlignment="Left">
                   <Path x:Name="symbol" Style="{StaticResource LineIcon}"
@@ -71,13 +71,27 @@
                   <TextBlock Text="{TemplateBinding Tag}" Margin="0,2,0,0" Foreground="#4D6176"
                              FontSize="13" TextWrapping="Wrap"/>
                 </StackPanel>
-                <Grid Grid.Column="2" Width="19" Height="19" HorizontalAlignment="Right">
+                <StackPanel x:Name="marker" Grid.Column="2" Orientation="Horizontal" Margin="8,0,2,0"
+                            VerticalAlignment="Center" Visibility="Collapsed">
+                  <Ellipse x:Name="stateDot" Width="8" Height="8" Margin="0,1,6,0" Fill="#00735B"/>
+                  <TextBlock x:Name="stateText" Text="{TemplateBinding DataContext}" FontSize="13"
+                             Foreground="#005D49" FontWeight="SemiBold"/>
+                </StackPanel>
+                <Grid Grid.Column="3" Width="19" Height="19" HorizontalAlignment="Right">
                   <Ellipse x:Name="outer" Stroke="#8293A4" StrokeThickness="1.3"/>
                   <Ellipse x:Name="dot" Margin="5" Fill="White" Visibility="Hidden"/>
                 </Grid>
               </Grid>
             </Border>
             <ControlTemplate.Triggers>
+              <Trigger Property="DataContext" Value="Active">
+                <Setter TargetName="marker" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="DataContext" Value="Pending">
+                <Setter TargetName="marker" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="stateDot" Property="Fill" Value="#A45A00"/>
+                <Setter TargetName="stateText" Property="Foreground" Value="#804600"/>
+              </Trigger>
               <Trigger Property="Content" Value="VPN">
                 <Setter TargetName="symbol" Property="Data"
                         Value="M12,2 L21,5.5 V11 Q21,18 12,22 Q3,18 3,11 V5.5 Z M8,11.8 L11,14.8 L16,9.2"/>

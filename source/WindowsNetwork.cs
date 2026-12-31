@@ -201,7 +201,7 @@ namespace HotspotSwitch
             if (view.State == Power.Unknown)
                 view.Notice = "Connect to the internet and refresh, or open Windows hotspot settings.";
             else if (view.State == Power.Changing)
-                view.Notice = "Windows is changing the hotspot. Refresh in a moment.";
+                view.Notice = "Windows is changing the hotspot. Controls will update automatically.";
             else if (skipped)
                 view.Notice = "Windows could not read every connection. Refresh to try again.";
             else if (!view.Sources.Any(x => x.Ready))

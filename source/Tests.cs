@@ -37,6 +37,7 @@ namespace HotspotSwitch
             public Action AfterStop, AfterStart;
             public TaskCompletionSource<bool> Gate;
             public bool FailStop, FailStart;
+            public uint ClientCount = 1;
             public SharingReport Report { get; set; }
             public readonly Source Wifi, Vpn;
             public readonly List<Source> Items;
@@ -46,6 +47,8 @@ namespace HotspotSwitch
                 State = state;
                 Wifi = Make(Kind.Wifi, "Wi-Fi");
                 Vpn = Make(Kind.Vpn, "CloudflareWARP");
+                Wifi.Detail = "Wireless adapter";
+                Vpn.Detail = "Cloudflare WARP";
                 Items = new List<Source> { Wifi, Vpn };
                 Control = new Controller(Read);
             }
@@ -56,7 +59,7 @@ namespace HotspotSwitch
             }
             public Snapshot Read()
             {
-                var s = new Snapshot { State = State, Radio = Wifi.Radio, Clients = 1, Sharing = Report };
+                var s = new Snapshot { State = State, Radio = Wifi.Radio, Clients = ClientCount, Sharing = Report };
                 s.Sources.AddRange(Items);
                 return s;
             }
@@ -67,7 +70,7 @@ namespace HotspotSwitch
                 readonly string name;
                 public FakeRadio(Sim sim, string name) { this.sim = sim; this.name = name; }
                 public Power State { get { return sim.State; } }
-                public uint? Clients { get { return 1; } }
+                public uint? Clients { get { return sim.ClientCount; } }
                 public async Task Start()
                 {
                     sim.Calls += "[" + name + "]";
@@ -180,11 +183,21 @@ namespace HotspotSwitch
         static void Capture(Panel panel, string name, int width)
         {
             var root = panel.Root;
+            // A prior render can leave ScrollViewer with its previous viewport size.
+            root.InvalidateMeasure();
+            root.UpdateLayout();
             root.Measure(new Size(width, 700));
             var size = new Size(width, Math.Ceiling(root.DesiredSize.Height));
             root.Arrange(new Rect(size));
             root.UpdateLayout();
+            if (((ScrollViewer)root).ScrollableHeight > 0 && size.Height < 700)
+            {
+                size.Height = Math.Min(700, Math.Ceiling(((ScrollViewer)root).ExtentHeight));
+                root.Arrange(new Rect(size));
+                root.UpdateLayout();
+            }
             Check(size.Height > 200 && size.Height <= 700, "layout " + name);
+            Check(((ScrollViewer)root).ScrollableHeight < 1 || size.Height == 700, "complete viewport " + name);
             if (folder == null) return;
             var bmp = new RenderTargetBitmap(width, (int)size.Height, 96, 96, PixelFormats.Pbgra32);
             bmp.Render(root);
@@ -206,11 +219,12 @@ namespace HotspotSwitch
             Check(apply.IsEnabled && (string)apply.Content == "Switch to VPN" && s.Calls == "", "selection is read-only");
             Capture(panel, "vpn", 432);
             panel.Show(s.Read());
-            Check(!apply.IsEnabled, "reset choice");
+            Check(apply.IsEnabled && ((RadioButton)opts[1]).IsChecked == true, "refresh preserves target");
             s.State = Power.Off;
             s.Items.Remove(s.Vpn);
             panel.Show(s.Read());
             Check(!opts[1].IsEnabled && panel.Find<Button>("Stop").Visibility == Visibility.Collapsed, "no VPN");
+            Check(!apply.IsEnabled && ((RadioButton)opts[0]).IsChecked == false, "no fallback when VPN disappears");
             ((RadioButton)opts[0]).IsChecked = true;
             Check((string)apply.Content == "Start hotspot with Wi-Fi", "start prompt");
             Capture(panel, "wifi", 432);
@@ -247,10 +261,17 @@ namespace HotspotSwitch
             var title = panel.Find<TextBlock>("Sharing");
             Check(title.Text.Contains("via Wi-Fi"), "active Wi-Fi shown");
             var options = panel.Find<StackPanel>("Options").Children;
+            var wifiRow = (RadioButton)options[0];
+            Check(wifiRow.IsChecked == true && (string)wifiRow.DataContext == "Active", "select external active source");
+            Check(panel.Find<Button>("Apply").IsEnabled, "active source action available");
+            Capture(panel, "confirmed", 432);
+            Check(((StackPanel)wifiRow.Template.FindName("marker", wifiRow)).Visibility == Visibility.Visible,
+                "active marker rendered");
             ((RadioButton)options[1]).IsChecked = true;
             Check(title.Text.Contains("via Wi-Fi") && (string)panel.Find<Button>("Apply").Content == "Switch to VPN",
                 "choice leaves current source intact");
             Capture(panel, "active-wifi", 432);
+            Check((string)wifiRow.DataContext == "Active" && wifiRow.IsChecked == false, "keep marker on actual source");
             sim.Items.Remove(sim.Wifi);
             panel.Show(sim.Read());
             Check(title.Text.Contains("unavailable"), "no source for removed adapter");
@@ -280,12 +301,20 @@ namespace HotspotSwitch
                     Check(!apply.IsEnabled && panel.Changing, "locked during operation");
                     for (int i = 0; i < 100 && panel.Changing; ++i) await Task.Delay(10);
                     Check(sim.Calls == "[CloudflareWARP]" && !panel.Changing, "button starts VPN hotspot");
-                    Check(!apply.IsEnabled && panel.Find<TextBlock>("Status").Text.StartsWith("On"), "no stored choice");
+                    Check(apply.IsEnabled && panel.Find<TextBlock>("Status").Text.StartsWith("On"), "enabled after start");
+                    Check(((RadioButton)choices[1]).IsChecked == true && (string)apply.Content == "Restart with VPN",
+                        "reselect successfully started VPN");
+                    Check(choices[0].IsEnabled && choices[1].IsEnabled, "both available after start");
                     var sharing = panel.Find<TextBlock>("Sharing");
                     Check(sharing.Text.StartsWith("Started with VPN"), "old Wi-Fi sample suppressed after start");
                     Capture(panel, "pending", 432);
+                    var pending = (RadioButton)choices[1];
+                    Check((string)pending.DataContext == "Pending" &&
+                        ((StackPanel)pending.Template.FindName("marker", pending)).Visibility == Visibility.Visible,
+                        "pending marker rendered");
                     await panel.Refresh();
                     Check(sharing.Text.StartsWith("Started with VPN"), "pending source survives refocus");
+                    Check(pending.IsChecked == true && apply.IsEnabled, "refocus keeps checked source");
                     ((RadioButton)choices[0]).IsChecked = true;
                     await Task.Delay(20);
                     sim.Report = new SharingReport { Source = sim.Vpn, SharedUntil = DateTimeOffset.UtcNow };
@@ -296,19 +325,34 @@ namespace HotspotSwitch
                     await panel.Change(false);
                     Check(sim.Calls == "[CloudflareWARP]stop[Wi-Fi]", "button restarts with wireless");
                     Check(sharing.Text.StartsWith("Started with Wi-Fi"), "stale VPN suppressed after switch");
+                    Check(((RadioButton)choices[0]).IsChecked == true && apply.IsEnabled, "Wi-Fi selected after switch");
+                    sim.ClientCount = 0;
+                    await panel.CheckChanges();
+                    Capture(panel, "pending-wifi", 432);
+                    Check(panel.Find<TextBlock>("Status").Text.Contains("0 devices"), "refresh after switch");
+                    sim.ClientCount = 1;
+                    await panel.CheckChanges();
+                    Check(panel.Find<TextBlock>("Status").Text.Contains("1 device"), "automatic client count update");
                     await Task.Delay(20);
                     sim.Report = new SharingReport { Source = sim.Wifi, SharedUntil = DateTimeOffset.UtcNow };
                     await panel.Refresh();
                     Check(sharing.Text.StartsWith("Sharing via Wi-Fi"), "Wi-Fi status confirmed");
-                    ((RadioButton)choices[0]).IsChecked = true;
+                    Check((string)((RadioButton)choices[0]).DataContext == "Active" && ((RadioButton)choices[0]).IsChecked == true,
+                        "checked dot follows Windows confirmation");
                     Check((string)apply.Content == "Restart with Wi-Fi", "same adapter says restart");
                     await panel.Change(true);
-                    Check(sim.State == Power.Off && !apply.IsEnabled, "turn off and reset");
+                    Check(sim.State == Power.Off && apply.IsEnabled && (string)apply.Content == "Start hotspot with Wi-Fi",
+                        "ready to restart after turn off");
+                    Check(((RadioButton)choices[0]).IsChecked == true && (string)((RadioButton)choices[0]).DataContext == "",
+                        "retain Wi-Fi without claiming it is active while off");
+                    Capture(panel, "off-after-use", 432);
                     sim.FailStart = true;
                     ((RadioButton)choices[1]).IsChecked = true;
                     await panel.Change(false);
-                    Check(!panel.Changing && !apply.IsEnabled && panel.Find<TextBlock>("Info").Text == "Start denied.", "denied start and reset");
+                    Check(!panel.Changing && apply.IsEnabled && panel.Find<TextBlock>("Info").Text == "Start denied.", "denied start and retry");
                     Capture(panel, "failure", 432);
+                    await ExternalChanges();
+                    await RefreshDuringSwitch();
                     var broken = new Panel(delegate { throw new UnauthorizedAccessException(); });
                     await broken.Refresh();
                     Check(broken.Find<TextBlock>("Info").Text.Contains("denied") && broken.Find<Button>("Refresh").IsEnabled, "recoverable read error");
@@ -318,6 +362,80 @@ namespace HotspotSwitch
             }));
             Dispatcher.PushFrame(frame);
             if (failure != null) throw failure;
+        }
+
+        static async Task ExternalChanges()
+        {
+            var sim = new Sim(Power.On);
+            var panel = new Panel(sim.Read);
+            var rows = panel.Find<StackPanel>("Options").Children;
+            var apply = panel.Find<Button>("Apply");
+            sim.Report = new SharingReport { Source = sim.Wifi, SharedUntil = DateTimeOffset.UtcNow.AddSeconds(-5) };
+            await panel.Refresh();
+            sim.State = Power.Changing;
+            await panel.CheckChanges();
+            Check(!apply.IsEnabled && !rows[0].IsEnabled, "disable only during transition");
+            sim.State = Power.Off;
+            await panel.CheckChanges();
+            Check(apply.IsEnabled && rows[0].IsEnabled && rows[1].IsEnabled, "external stop recovers controls");
+            Check(((RadioButton)rows[0]).IsChecked == true, "external stop keeps last source");
+            sim.State = Power.On;
+            await Task.Delay(20);
+            sim.Report = new SharingReport { Source = sim.Vpn, SharedUntil = DateTimeOffset.UtcNow };
+            await panel.CheckChanges();
+            Check((string)((RadioButton)rows[1]).DataContext == "Active" && ((RadioButton)rows[1]).IsChecked == true,
+                "follow external source change");
+            ((RadioButton)rows[0]).IsChecked = true;
+            sim.Items.Insert(0, sim.Make(Kind.Wifi, "Alpha"));
+            panel.NetworkChanged(null, EventArgs.Empty);
+            await panel.CheckChanges();
+            Check(((RadioButton)rows[1]).IsChecked == true && (string)((RadioButton)rows[2]).DataContext == "Active",
+                "adapter ordering does not transfer selection");
+            await panel.Refresh();
+            Check(((RadioButton)rows[1]).IsChecked == true && (string)apply.Content == "Switch to Wi-Fi",
+                "keep explicit choice through F5");
+            sim.Items.Remove(sim.Wifi);
+            sim.Items.Add(sim.Make(Kind.Wifi, sim.Wifi.Name));
+            await panel.Refresh();
+            Check(((RadioButton)rows[1]).IsChecked == false, "replacement with same name is not selected");
+            foreach (var adapter in sim.Items) adapter.Problem = "Waiting for internet";
+            panel.NetworkChanged(null, EventArgs.Empty);
+            await panel.CheckChanges();
+            Check(!apply.IsEnabled && rows.Cast<RadioButton>().All(r => !r.IsEnabled), "unready adapters blocked");
+            foreach (var adapter in sim.Items) adapter.Problem = null;
+            await panel.CheckChanges();
+            Check(apply.IsEnabled && rows.Cast<RadioButton>().All(r => r.IsEnabled), "recover after transient outage");
+            Check(sim.Calls == "", "all refresh paths are read only");
+        }
+
+        static async Task RefreshDuringSwitch()
+        {
+            var sim = new Sim(Power.On);
+            sim.Report = new SharingReport { Source = sim.Wifi, SharedUntil = DateTimeOffset.UtcNow.AddSeconds(-5) };
+            var old = sim.Read();
+            var gate = new TaskCompletionSource<bool>();
+            int count = 0;
+            var panel = new Panel(delegate
+            {
+                if (Interlocked.Increment(ref count) != 1) return sim.Read();
+                if (!gate.Task.Wait(3000)) throw new TimeoutException();
+                return old;
+            }, sim.Read);
+            panel.Show(old);
+            var options = panel.Find<StackPanel>("Options").Children;
+            var refresh = panel.Refresh();
+            try
+            {
+                Check(options[0].IsEnabled && options[1].IsEnabled, "background read leaves rows enabled");
+                ((RadioButton)options[1]).IsChecked = true;
+                await panel.Change(false);
+            }
+            finally { gate.TrySetResult(true); }
+            await refresh;
+            Check((string)((RadioButton)options[1]).DataContext == "Pending" &&
+                ((RadioButton)options[1]).IsChecked == true && panel.Find<Button>("Apply").IsEnabled,
+                "old scan cannot override a successful switch");
+            Check(sim.Calls == "stop[CloudflareWARP]", "no extra action from delayed refresh");
         }
 
         [STAThread]
